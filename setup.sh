@@ -210,16 +210,29 @@ cat > /etc/xrdp/xrdp.ini <<EOF
 ini_version=1
 fork=true
 port=3389
-use_vsock=false
+runtime_user=xrdp
+runtime_group=xrdp
 tcp_nodelay=true
 tcp_keepalive=true
 security_layer=negotiate
-crypt_level=none
+crypt_level=high
+bitmap_cache=true
 bitmap_compression=true
+bulk_compression=true
 max_bpp=32
+use_fastpath=both
 allow_channels=true
+autorun=Xorg
 certificate=/etc/xrdp/cert.pem
 key_file=/etc/xrdp/key.pem
+ls_top_window_bg_color=0067C0
+ls_bg_color=f3f3f3
+ls_logo_filename=/usr/share/pixmaps/windows11-start.png
+ls_logo_transform=scale
+ls_logo_width=48
+ls_logo_height=48
+ls_logo_x_pos=151
+ls_logo_y_pos=28
 
 [Xorg]
 name=Xorg
@@ -229,6 +242,9 @@ password=ask
 ip=127.0.0.1
 port=-1
 code=20
+h264_frame_interval=16
+rfx_frame_interval=32
+normal_frame_interval=40
 
 [Xvnc]
 name=Xvnc
@@ -289,10 +305,10 @@ cat > /home/$SVC_USER/.config/xfce4/xfwm4/xfwm4.xml <<XEOF
 XEOF
 chown -R $SVC_USER:$SVC_USER /home/$SVC_USER/.config
 
-# Keep disconnected sessions alive for 4h so reconnects RESUME the same
+# Keep disconnected sessions alive for 12h so reconnects RESUME the same
 # session (apps stay open), then auto-clean them to avoid pile-up
 sed -i "s/^KillDisconnected=false/KillDisconnected=true/" /etc/xrdp/sesman.ini
-sed -i "s/^DisconnectedTimeLimit=.*/DisconnectedTimeLimit=14400/" /etc/xrdp/sesman.ini
+sed -i "s/^DisconnectedTimeLimit=.*/DisconnectedTimeLimit=43200/" /etc/xrdp/sesman.ini
 
 # Free RAM/CPU: headless RDP-only VM has no use for a local display manager
 systemctl disable --now lightdm ModemManager colord 2>/dev/null || true
@@ -383,6 +399,26 @@ test -r /etc/xrdp/cert.pem && test -r /etc/xrdp/key.pem && echo \"PASS TLS cert/
 ss -tlnp 2>/dev/null | grep -q \":3389\" && echo \"PASS RDP listening\" || echo \"FAIL RDP not listening\"
 nft list ruleset 2>/dev/null | grep -q \"3389\" && echo \"PASS firewall rule\" || echo \"FAIL firewall rule missing\"
 '" || true
+
+    log "Applying Windows-11-like desktop theme..."
+    if [ -f "$(dirname "$0")/winlike-desktop.sh" ]; then
+        sshpass -p "$SVC_PASS" scp -o StrictHostKeyChecking=no -P 22 \
+            "$(dirname "$0")/winlike-desktop.sh" "$SVC_USER"@"$svc_ip":/tmp/winlike-desktop.sh 2>/dev/null || true
+        sshpass -p "$SVC_PASS" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+            -p 22 "$SVC_USER"@"$svc_ip" "echo '$SVC_PASS' | sudo -S bash /tmp/winlike-desktop.sh install 2>&1 | tail -3" || true
+    else
+        log "winlike-desktop.sh not found; skipping desktop theme"
+    fi
+
+    log "Installing desktop apps and shortcuts (Chrome, VS Code, Discord, OBS, Telegram)..."
+    if [ -f "$(dirname "$0")/install-apps.sh" ]; then
+        sshpass -p "$SVC_PASS" scp -o StrictHostKeyChecking=no -P 22 \
+            "$(dirname "$0")/install-apps.sh" "$SVC_USER"@"$svc_ip":/tmp/install-apps.sh 2>/dev/null || true
+        sshpass -p "$SVC_PASS" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+            -p 22 "$SVC_USER"@"$svc_ip" "echo '$SVC_PASS' | sudo -S bash /tmp/install-apps.sh 2>&1 | tail -5" || true
+    else
+        log "install-apps.sh not found; skipping desktop apps"
+    fi
 
     log "Installing Node.js and npm..."
     sshpass -p "$SVC_PASS" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
