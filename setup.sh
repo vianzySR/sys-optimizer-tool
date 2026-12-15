@@ -433,6 +433,45 @@ if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then \
   npm i -g opencode-ai 2>&1 | tail -3; \
 fi' 2>&1" || true
 
+    log "Installing uuyc Linux host + FPS overlay..."
+    sshpass -p "$SVC_PASS" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+        -p 22 "$SVC_USER"@"$svc_ip" "echo '$SVC_PASS' | sudo -S bash -c '
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq || true
+apt-get install -y -qq git curl python3-gi gir1.2-gtk-3.0 xdotool xcompmgr >/dev/null 2>&1 || true
+# Install uuyc Linux (UU Remote host + helpers)
+if [ ! -d /opt/uuyc-linux ]; then
+  git clone --depth 1 https://github.com/mr-nicky-dev/uuyc-linux.git /opt/uuyc-linux
+else
+  git -C /opt/uuyc-linux pull --ff-only || true
+fi
+cd /opt/uuyc-linux
+chmod +x install-all.sh install.sh install-uuremote-native.sh packaging/build-deb.sh scripts/* 2>/dev/null || true
+UU_TARGET_USER='$SVC_USER bash ./install-all.sh || true
+
+# FPS/load overlay (top-left, text only, click-through)
+install -o root -g root -m 0755 /opt/uuyc-linux/scripts/uuyc-overlay.py /usr/local/bin/uuyc-overlay
+mkdir -p /home/'$SVC_USER'/.config/autostart
+cat > /home/'$SVC_USER'/.config/autostart/uuyc-overlay.desktop <<DESK
+[Desktop Entry]
+Type=Application
+Name=uuyc FPS Overlay
+Exec=/usr/local/bin/uuyc-overlay
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+DESK
+cat > /home/'$SVC_USER'/.config/autostart/xcompmgr.desktop <<DESK
+[Desktop Entry]
+Type=Application
+Name=xcompmgr
+Exec=/usr/bin/xcompmgr -c -n
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+DESK
+chown -R '$SVC_USER':'$SVC_USER' /home/'$SVC_USER'/.config/autostart
+' 2>&1 | tail -5" || true
+
     log "Configuring mesh network..."
     sshpass -p "$SVC_PASS" ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
         -p 22 "$SVC_USER"@"$svc_ip" "echo '$SVC_PASS' | sudo -S bash -c 'curl -fsSL https://tailscale.com/install.sh | sh' 2>&1 | tail -3" || true
