@@ -17,13 +17,27 @@ SVC_ROOT_PASS="${SVC_ROOT_PASS:-root}"
 DATA_DIR="${DATA_DIR:-/var/lib/libvirt/images}"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
+warn() { echo "[$(date '+%H:%M:%S')] WARN: $*" >&2; }
 
-install_runtime() {                                                        log "Installing container runtime dependencies..."
-    apt-get update -y || true
-    apt-get install -y -qq \
+retry() {
+    local n="${1:-3}" delay="${2:-5}"; shift 2
+    local i
+    for i in $(seq 1 "$n"); do
+        if "$@"; then return 0; fi
+        warn "attempt $i/$n failed: $*"
+        sleep "$delay"
+    done
+    return 1
+}
+
+install_runtime() {
+    log "Installing container runtime dependencies..."
+    export DEBIAN_FRONTEND=noninteractive
+    retry 3 10 apt-get update -y || true
+    retry 3 10 apt-get install -y -qq \
         qemu-kvm libvirt-daemon-system libvirt-clients \
         virtinst libguestfs-tools p7zip-full sshpass \
-        socat wget curl openssl gnupg net-tools > /dev/null 2>&1 || true
+        socat wget curl openssl gnupg net-tools ca-certificates >/dev/null || true
     systemctl enable --now libvirtd || true
 }
 
@@ -62,16 +76,16 @@ fetch_base_image() {
         for url in "${urls[@]}"; do
             log "Downloading base image: $url"
             rm -f "$img_path"
-            if wget --fail -q -O "$img_path" "$url"; then
+            if wget --tries=3 --timeout=30 --read-timeout=30 -q -O "$img_path" "$url"; then
                 local sz
                 sz=$(stat -c%s "$img_path" 2>/dev/null || echo 0)
                 if [ "$sz" -gt 100000000 ]; then
                     ok=1
                     break
                 fi
-                log "Downloaded file too small (${sz} bytes), trying next mirror..."
+                warn "Downloaded file too small (${sz} bytes), trying next mirror..."
             else
-                log "Download failed, trying next mirror..."
+                warn "Download failed, trying next mirror..."
             fi
             rm -f "$img_path"
         done
