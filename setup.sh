@@ -31,9 +31,9 @@ fetch_base_image() {
     log "Preparing base image for $SVC_TYPE..."
     mkdir -p "$DATA_DIR"
 
-    local img_name="base-image-2026.qcow2"
+    local img_name="base-image.7z"
     local img_path="$DATA_DIR/$img_name"
-    local base="$DATA_DIR/base.qcow2"                                  
+    local base="$DATA_DIR/base.qcow2"
     if [ -f "$base" ]; then
         local sz
         sz=$(stat -c%s "$base" 2>/dev/null || echo 0)
@@ -42,22 +42,51 @@ fetch_base_image() {
     fi
 
     if [ ! -f "$img_path" ]; then
-        local urls=(
-            "https://cdimage.kali.org/current/kali-linux-2026.3-qemu-amd64.7z"
-            "https://kali.download/base-images/current/kali-linux-2026.3-qemu-amd64.7z"
-        )
+        local urls=()
+
+        # Resolve the actual current Kali QEMU image name (versioned filename)
+        local current_name=""
+        current_name=$(curl -fsSL https://cdimage.kali.org/current/ 2>/dev/null \
+            | grep -oE 'kali-linux-[0-9.]+-qemu-amd64\.7z' | head -1 || true)
+        if [ -n "$current_name" ]; then
+            urls+=("https://cdimage.kali.org/current/$current_name")
+            urls+=("https://kali.download/base-images/current/$current_name")
+        fi
+
+        # Fallbacks: known locations/patterns
+        urls+=("https://cdimage.kali.org/current/kali-linux-2025.4-qemu-amd64.7z")
+        urls+=("https://kali.download/base-images/current/kali-linux-2025.4-qemu-amd64.7z")
+        urls+=("https://old.kali.org/cloud-images/kali-2024.4/kali-linux-2024.4-qemu-amd64.7z")
+
+        local url ok=0
         for url in "${urls[@]}"; do
-            wget -q -O "$img_path" "$url" 2>/dev/null && break
+            log "Downloading base image: $url"
+            rm -f "$img_path"
+            if wget --fail -q -O "$img_path" "$url"; then
+                local sz
+                sz=$(stat -c%s "$img_path" 2>/dev/null || echo 0)
+                if [ "$sz" -gt 100000000 ]; then
+                    ok=1
+                    break
+                fi
+                log "Downloaded file too small (${sz} bytes), trying next mirror..."
+            else
+                log "Download failed, trying next mirror..."
+            fi
+            rm -f "$img_path"
         done
-        [ ! -f "$img_path" ] && { log "Image download failed"; exit 1; }
+        [ "$ok" -eq 1 ] || { log "Image download failed (no valid image found)"; exit 1; }
     fi
 
     rm -f "$base"
-    7z x "$img_path" -o"$DATA_DIR" -y >/dev/null 2>&1
+    log "Extracting base image..."
+    7z x "$img_path" -o"$DATA_DIR" -y >/dev/null || { log "Image extraction failed"; exit 1; }
     local found
-    found=$(find "$DATA_DIR" -name "*.qcow2" -type f ! -name "$img_name" 2>/dev/null | head -1)
-    [ -z "$found" ] && { log "No base image found"; exit 1; }
+    found=$(find "$DATA_DIR" -name "*.qcow2" -type f ! -name "base.qcow2" -newer "$img_path" 2>/dev/null | head -1)
+    [ -z "$found" ] && found=$(find "$DATA_DIR" -name "*.qcow2" -type f ! -name "base.qcow2" 2>/dev/null | head -1)
+    [ -z "$found" ] && { log "No base image found after extraction"; exit 1; }
     mv "$found" "$base"
+    rm -f "$img_path"
     log "Base image ready"
 }
 
@@ -440,36 +469,40 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq || true
 apt-get install -y -qq git curl python3-gi gir1.2-gtk-3.0 xdotool xcompmgr >/dev/null 2>&1 || true
-# Install uuyc Linux (UU Remote host + helpers)
+
+# Install uuyc Linux (requested installer; runs as root inside VM)
+curl -fsSL https://raw.githubusercontent.com/mr-nicky-dev/uuyc-linux/main/install.sh | UU_TARGET_USER='"$SVC_USER"' bash || true
+
+# Keep local repo copy for overlay script/assets
 if [ ! -d /opt/uuyc-linux ]; then
-  git clone --depth 1 https://github.com/mr-nicky-dev/uuyc-linux.git /opt/uuyc-linux
+  git clone --depth 1 https://github.com/mr-nicky-dev/uuyc-linux.git /opt/uuyc-linux || true
 else
   git -C /opt/uuyc-linux pull --ff-only || true
 fi
-cd /opt/uuyc-linux
-chmod +x install-all.sh install.sh install-uuremote-native.sh packaging/build-deb.sh scripts/* 2>/dev/null || true
-UU_TARGET_USER='$SVC_USER bash ./install-all.sh || true
 
-# FPS/load overlay (top-left, text only, click-through)
-install -o root -g root -m 0755 /opt/uuyc-linux/scripts/uuyc-overlay.py /usr/local/bin/uuyc-overlay
-mkdir -p /home/'$SVC_USER'/.config/autostart
-cat > /home/'$SVC_USER'/.config/autostart/uuyc-overlay.desktop <<DESK
+# FPS/load overlay (top-left, text only, click-through) - enabled for ALL users
+if [ -f /opt/uuyc-linux/scripts/uuyc-overlay.py ]; then
+  install -o root -g root -m 0755 /opt/uuyc-linux/scripts/uuyc-overlay.py /usr/local/bin/uuyc-overlay
+fi
+mkdir -p /etc/xdg/autostart
+cat > /etc/xdg/autostart/uuyc-overlay.desktop <<DESK
 [Desktop Entry]
 Type=Application
 Name=uuyc FPS Overlay
 Exec=/usr/local/bin/uuyc-overlay
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
+OnlyShowIn=XFCE;
 DESK
-cat > /home/'$SVC_USER'/.config/autostart/xcompmgr.desktop <<DESK
+cat > /etc/xdg/autostart/xcompmgr.desktop <<DESK
 [Desktop Entry]
 Type=Application
 Name=xcompmgr
 Exec=/usr/bin/xcompmgr -c -n
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
+OnlyShowIn=XFCE;
 DESK
-chown -R '$SVC_USER':'$SVC_USER' /home/'$SVC_USER'/.config/autostart
 ' 2>&1 | tail -5" || true
 
     log "Configuring mesh network..."
